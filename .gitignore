@@ -1,0 +1,10 @@
+# ห้ามเอาไฟล์พวก credentials / key ต่าง ๆ ขึ้น Git
+service_account.json
+*.key
+*.pem
+*.p12
+
+# ไฟล์ virtual env / ขยะ
+venv/
+__pycache__/
+*.pyc
