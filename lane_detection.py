@@ -11,47 +11,70 @@ class LaneDetector:
         return LANE_LINES
 
     @staticmethod
-    def _side_of_line(x, y, p1, p2):
-        # ดูว่าจุด (x, y) อยู่ด้านไหนของเส้น p1 -> p2
-        return (p2[0] - p1[0]) * (y - p1[1]) - (p2[1] - p1[1]) * (x - p1[0])
+    def _x_at_y(p1, p2, y):
+        """
+        หาค่า x ของเส้นตรงที่จุด y ที่กำหนด
+        p1, p2 = (x, y) ของปลายเส้นทั้งสองด้าน
+        """
+        x1, y1 = p1
+        x2, y2 = p2
+
+        if y2 == y1:
+            return x1  # เส้นแนวนอน (กรณีพิเศษ)
+
+        t = (y - y1) / (y2 - y1)
+        return x1 + t * (x2 - x1)
 
     def _normalize_lanes(self, lanes):
         """
         รับ lanes ที่อาจเป็น list หรือ dict
-        แล้วแปลงให้เป็น dict แบบ {1: (p1, p2), 2: (p3, p4), 3: (p5, p6)}
+        แล้วแปลงให้เป็น dict แบบ {1: (p1, p2), 2: (p3, p4), ...}
+        ใช้เฉพาะสำหรับการวาดเส้น
         """
         if isinstance(lanes, dict):
             return lanes
 
-        # ถ้าเป็น list เช่น [ (p1,p2), (p3,p4), (p5,p6) ]
         lanes_dict = {}
         for i, line in enumerate(lanes):
             lanes_dict[i + 1] = line
         return lanes_dict
 
     def get_lane_id(self, cx, cy, lanes):
-        # ให้แน่ใจว่า lanes เป็น dict เสมอ
-        lanes = self._normalize_lanes(lanes)
+        """
+        รับจุด centroid (cx, cy) ของรถ
+        และเส้นขอบเลน 4 เส้นใน LANE_LINES
+        คืนค่า lane_id = 1,2,3 หรือ -1 ถ้าอยู่นอกถนนหลัก
+        """
+        # แปลง lanes ให้เป็น list [(p1,p2), ...]
+        if isinstance(lanes, dict):
+            # เรียงตาม key เพื่อให้เป็นลำดับซ้าย→ขวา
+            lines = [lanes[k] for k in sorted(lanes.keys())]
+        else:
+            lines = list(lanes)
 
-        # ต้องมีอย่างน้อย 3 เส้น (เลน 1, 2, 3)
-        if len(lanes) < 3:
+        if len(lines) < 4:
+            return -1  # ต้องมี 4 เส้นขอบ
+
+        # หา x ของขอบแต่ละเส้นที่ y = cy
+        boundary_x = []
+        for p1, p2 in lines:
+            boundary_x.append(self._x_at_y(p1, p2, cy))
+
+        # เรียงจากซ้ายไปขวา
+        boundary_x.sort()
+
+        x = float(cx)
+
+        # ถ้าอยู่นอกขอบซ้าย/ขวา → ถือว่าอยู่นอกเลน
+        if x < boundary_x[0] or x > boundary_x[-1]:
             return -1
 
-        p1, p2 = lanes[1]
-        p3, p4 = lanes[2]
-        p5, p6 = lanes[3]
-
-        s1 = self._side_of_line(cx, cy, p1, p2)
-        s2 = self._side_of_line(cx, cy, p3, p4)
-        s3 = self._side_of_line(cx, cy, p5, p6)
-
-        # ถ้าเลนกลับด้าน (L1 / L3 สลับ) ให้สลับเครื่องหมาย > / < ได้
-        if s1 <= 0 and s2 >= 0:
-            return 1
-        if s2 <= 0 and s3 >= 0:
-            return 2
-        if s3 <= 0:
-            return 3
+        # lane 1 อยู่ระหว่าง boundary_x[0] - boundary_x[1]
+        # lane 2 อยู่ระหว่าง boundary_x[1] - boundary_x[2]
+        # lane 3 อยู่ระหว่าง boundary_x[2] - boundary_x[3]
+        for i in range(len(boundary_x) - 1):
+            if boundary_x[i] <= x <= boundary_x[i + 1]:
+                return i + 1  # lane_id = 1,2,3
 
         return -1
 

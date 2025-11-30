@@ -1,6 +1,6 @@
 VIDEO_SOURCE = "NUAA road 1080p.mp4"   
 FPS = 30
-PIXEL_TO_METER = 0.025
+# PIXEL_TO_METER = 0.025
 
 SPREADSHEET_ID = "1amdvkApexTuIh8lY5hj1Z9UAn2lC9lz6Fzed9pmEyCw"
 SHEET_NAME = "ชีต1"
@@ -9,7 +9,7 @@ LANE_LINES = [
     [(267, 1048), (815, 399)],   # เส้นซ้ายสุด
     [(736, 1048), (933, 403)],   # เลน 1 → 2
     [(1192, 1048), (1048, 404)],   # เลน 2 → 3
-    # [(1675, 1048), (840, 260)],   # เส้นขวาสุด
+    [(1675, 1048), (1168, 405)],   # เส้นขวาสุด
 ]
 
 # --- Speed limit per lane (km/h) ---
