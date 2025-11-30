@@ -160,7 +160,11 @@ class VehicleTracker:
             if best_id is not None and best_dist <= self.max_match_distance:
                 # ใช้ detection นี้อัปเดต Kalman ของ track เดิม
                 t = self.tracks[best_id]
-                t["prev_centroid"] = t["centroid"]
+
+                # อัปเดต prev_centroid เฉพาะเมื่อรถยังไม่ถูกนับผ่านเส้น
+                if not t["counted"]:
+                    t["prev_centroid"] = t["centroid"]
+
                 self._update_kalman(t, cx, cy)
 
                 # คำนวณความเร็ว
@@ -203,8 +207,9 @@ class VehicleTracker:
 
     def crossed_count_line(self, track, count_line_y: int):
         """
-        คืน True เมื่อ track วิ่งผ่านเส้นนับครั้งแรก
+        คืน True เมื่อ track วิ่งผ่านเส้นนับครั้งแรก (จากบนลงล่าง)
         """
+        # ถ้าเคยนับไปแล้ว ไม่ต้องเช็คอีก
         if track["counted"]:
             return False
 
@@ -214,11 +219,13 @@ class VehicleTracker:
         if prev_c is None:
             return False
 
-        _, py = prev_c
-        _, cy = cur_c
+        px, py = prev_c
+        cx, cy = cur_c
 
-        # เคสง่าย ๆ: จากด้านบนลงล่าง
-        if py < count_line_y <= cy:
+        # จากด้านบน (py < line) ลงล่าง (cy >= line)
+        crossed = (py < count_line_y <= cy)
+
+        if crossed:
             track["counted"] = True
             return True
 

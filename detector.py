@@ -7,7 +7,7 @@ class VehicleDetector:
     def __init__(
         self,
         model_path="yolov5s.onnx",
-        conf_threshold=0.4,
+        conf_threshold=0.55,
         nms_threshold=0.45,
     ):
         # สร้าง ONNX Runtime session
@@ -114,9 +114,16 @@ class VehicleDetector:
 
             # ---- 3) จาก cx,cy,w,h → x1,y1,x2,y2 (สูตรที่ถูก) ----
             x1 = int(cx - bw / 2)
-            y1 = int(cy - bh / 2)   # ใช้ bh
+            y1 = int(cy - bh / 2)   
             x2 = int(cx + bw / 2)
             y2 = int(cy + bh / 2)
+
+            # ⭐ เพิ่ม filter ขนาดกล่องตรงนี้ ⭐
+            box_w = x2 - x1
+            box_h = y2 - y1
+            MIN_W, MIN_H = 40, 40   # ปรับตามความเหมาะสมได้
+            if box_w < MIN_W or box_h < MIN_H:
+                continue
 
             boxes.append([x1, y1, x2 - x1, y2 - y1])
             confidences.append(conf)
