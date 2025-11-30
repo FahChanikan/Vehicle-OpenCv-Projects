@@ -1,17 +1,109 @@
 import math
+import numpy as np
+
 
 class VehicleTracker:
-    def __init__(self, pixel_to_meter: float, fps: int, max_match_distance: float = 80):
+    """
+    Simple centroid tracker + Kalman filter (constant velocity)
+    - YOLO ตรวจจับไม่ทุกเฟรมได้
+    - Tracker จะ 'predict' ตำแหน่งรถในเฟรมที่ไม่มี detection
+    """
+
+    def __init__(
+        self,
+        pixel_to_meter: float,
+        fps: int,
+        max_match_distance: float = 80,
+        max_missed_frames: int = 20,
+    ):
         self.pixel_to_meter = pixel_to_meter
         self.fps = fps
         self.max_match_distance = max_match_distance
+        self.max_missed_frames = max_missed_frames
 
         self.next_id = 1
         self.tracks = {}  # id -> track dict
 
+    # ---------- Kalman filter helper ---------- #
+    def _init_kalman(self, cx, cy):
+        """
+        state x = [x, y, vx, vy]^T
+        """
+        state = np.array([[cx], [cy], [0.0], [0.0]], dtype=np.float32)
+        P = np.eye(4, dtype=np.float32) * 100.0
+
+        # H: วัดเฉพาะ x,y
+        H = np.array(
+            [
+                [1, 0, 0, 0],
+                [0, 1, 0, 0],
+            ],
+            dtype=np.float32,
+        )
+
+        R = np.eye(2, dtype=np.float32) * 10.0   # measurement noise
+        Q = np.eye(4, dtype=np.float32) * 0.01   # process noise (เล็ก ๆ)
+
+        return state, P, H, R, Q
+
+    def _predict_kalman(self, track, dt):
+        x = track["kf_state"]
+        P = track["kf_P"]
+        H = track["kf_H"]
+        R = track["kf_R"]
+        Q = track["kf_Q"]
+
+        F = np.array(
+            [
+                [1, 0, dt, 0],
+                [0, 1, 0, dt],
+                [0, 0, 1, 0],
+                [0, 0, 0, 1],
+            ],
+            dtype=np.float32,
+        )
+
+        # Predict
+        x = F @ x
+        P = F @ P @ F.T + Q
+
+        track["kf_state"] = x
+        track["kf_P"] = P
+
+        # centroid ทำนาย
+        cx = float(x[0, 0])
+        cy = float(x[1, 0])
+        track["centroid"] = (int(cx), int(cy))
+
+    def _update_kalman(self, track, cx, cy):
+        x = track["kf_state"]
+        P = track["kf_P"]
+        H = track["kf_H"]
+        R = track["kf_R"]
+
+        z = np.array([[cx], [cy]], dtype=np.float32)
+
+        # Innovation
+        y = z - H @ x
+        S = H @ P @ H.T + R
+        K = P @ H.T @ np.linalg.inv(S)
+
+        # Update
+        x = x + K @ y
+        I = np.eye(P.shape[0], dtype=np.float32)
+        P = (I - K @ H) @ P
+
+        track["kf_state"] = x
+        track["kf_P"] = P
+
+        track["centroid"] = (int(x[0, 0]), int(x[1, 0]))
+
+    # ---------- Track management ---------- #
     def _new_track(self, cx, cy, frame_idx):
         tid = self.next_id
         self.next_id += 1
+
+        state, P, H, R, Q = self._init_kalman(cx, cy)
 
         self.tracks[tid] = {
             "id": tid,
@@ -20,8 +112,15 @@ class VehicleTracker:
             "last_frame": frame_idx,
             "speed_kmh": 0.0,
             "lane_id": -1,
-            "counted": False,  # ผ่านเส้นนับหรือยัง
-            "logged": False,   # เขียนลง Google Sheet หรือยัง
+            "counted": False,
+            "logged": False,
+            "missed": 0,         # กี่เฟรมแล้วที่ไม่ได้จับคู่กับ detection
+            # Kalman filter
+            "kf_state": state,
+            "kf_P": P,
+            "kf_H": H,
+            "kf_R": R,
+            "kf_Q": Q,
         }
 
         return self.tracks[tid]
@@ -29,14 +128,20 @@ class VehicleTracker:
     def update(self, detections, frame_idx):
         """
         detections: list of (x1, y1, x2, y2, conf)
-        frame_idx: เลขเฟรมปัจจุบัน
-        return: list ของ track dict ที่อัปเดตแล้ว
+        frame_idx: เฟรมปัจจุบัน
+        return: list ของ track dict ที่อัปเดตแล้ว (ทั้งที่ใช้ detect จริง และที่ predict)
         """
 
-        # เตรียม list ไว้จับคู่
+        dt = 1.0 / self.fps if self.fps > 0 else 1.0
+
+        # 1) Predict ทุก track ก่อน (ให้ตำแหน่งไหลต่อเนื่อง)
+        for t in self.tracks.values():
+            self._predict_kalman(t, dt)
+
         unmatched_tracks = set(self.tracks.keys())
         updated_tracks = []
 
+        # 2) ถ้ามี detection → จับคู่กับ track
         for (x1, y1, x2, y2, conf) in detections:
             cx = int((x1 + x2) / 2)
             cy = int((y1 + y2) / 2)
@@ -44,27 +149,26 @@ class VehicleTracker:
             # หา track ที่ใกล้ที่สุด
             best_id = None
             best_dist = None
-
             for tid in unmatched_tracks:
-                t = self.tracks[tid]
-                tx, ty = t["centroid"]
+                tx, ty = self.tracks[tid]["centroid"]
                 dist = math.hypot(cx - tx, cy - ty)
 
                 if best_dist is None or dist < best_dist:
                     best_dist = dist
                     best_id = tid
 
-            # ถ้าเจอ track เดิมที่ใกล้ และไม่ไกลเกิน max_match_distance => update track นั้น
             if best_id is not None and best_dist <= self.max_match_distance:
+                # ใช้ detection นี้อัปเดต Kalman ของ track เดิม
                 t = self.tracks[best_id]
                 t["prev_centroid"] = t["centroid"]
-                t["centroid"] = (cx, cy)
+                self._update_kalman(t, cx, cy)
 
                 # คำนวณความเร็ว
                 if t["prev_centroid"] is not None:
                     px_old, py_old = t["prev_centroid"]
-                    dx = cx - px_old
-                    dy = cy - py_old
+                    cx_new, cy_new = t["centroid"]
+                    dx = cx_new - px_old
+                    dy = cy_new - py_old
                     pixel_dist = math.hypot(dx, dy)
 
                     frame_diff = frame_idx - t["last_frame"]
@@ -75,15 +179,25 @@ class VehicleTracker:
                         t["speed_kmh"] = speed_mps * 3.6
 
                 t["last_frame"] = frame_idx
+                t["missed"] = 0
                 unmatched_tracks.remove(best_id)
                 updated_tracks.append(t)
-
             else:
-                # สร้าง track ใหม่
+                # ตรวจจับแล้วแต่จับคู่ไม่ได้ → สร้าง track ใหม่
                 new_t = self._new_track(cx, cy, frame_idx)
                 updated_tracks.append(new_t)
 
-        # (ง่าย ๆ: ยังไม่ลบ track เก่าออก ปล่อยไว้เฉย ๆ)
+        # 3) track ที่ไม่ได้จับคู่กับ detection ใด ๆ → ใช้ค่า predict ต่อ + นับ missed++
+        for tid in list(unmatched_tracks):
+            t = self.tracks[tid]
+            t["missed"] += 1
+            # ยังเพิ่มเข้า updated_tracks เพราะเรายังอยากให้มันโชว์ (แต่ใช้ตำแหน่ง predict)
+            updated_tracks.append(t)
+
+        # 4) ลบ track ที่หายไปนานเกิน max_missed_frames
+        to_delete = [tid for tid, t in self.tracks.items() if t["missed"] > self.max_missed_frames]
+        for tid in to_delete:
+            del self.tracks[tid]
 
         return updated_tracks
 

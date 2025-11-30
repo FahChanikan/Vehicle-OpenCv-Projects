@@ -13,6 +13,7 @@ from config import (
 )
 
 COUNT_LINE_RATIO = 0.68
+DETECT_EVERY = 5           
 
 def main():
     cap = cv2.VideoCapture(VIDEO_SOURCE)
@@ -38,17 +39,27 @@ def main():
 
         frame_idx += 1
 
+        # คำนวณตำแหน่งเส้นนับจากสัดส่วนของความสูงเฟรม
         if count_line_y is None:
             h, w = frame.shape[:2]
             count_line_y = int(h * COUNT_LINE_RATIO)
 
         lanes = lane_detector.detect_lanes(frame)
-        detections = detector.detect(frame)
+
+        detections = []
+        if frame_idx == 1 or frame_idx % DETECT_EVERY == 0:
+            # ตรวจจับเฉพาะบางเฟรม เพื่อลดภาระ YOLO
+            detections = detector.detect(frame)
+
+        # >>> tracker จะทำนายตำแหน่งให้แม้ detections == [] <<<
         tracked_vehicles = tracker.update(detections, frame_idx)
 
-        # วาด bounding boxes
-        for (x1, y1, x2, y2, conf) in detections:
-            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        # วาด bounding boxes เฉพาะเฟรมที่มีการ detect
+        for t in tracked_vehicles:
+            if "bbox" in t and t["bbox"] is not None:
+                (x1, y1, x2, y2) = t["bbox"]
+                cv2.rectangle(frame, (x1, y1), (x2, y2), (0,255,0), 2)
+
 
         for t in tracked_vehicles:
             cx, cy = t["centroid"]
@@ -96,10 +107,12 @@ def main():
         # วาดเส้นเลนและเส้นนับ
         lane_detector.draw_lanes(frame, lanes)
         h, w = frame.shape[:2]
+        # เส้นนับสีแดง
         cv2.line(frame, (0, count_line_y), (w, count_line_y), (0, 0, 255), 2)
 
         cv2.imshow("Vehicle Speed & Lane Monitor", frame)
-        key = cv2.waitKey(5)
+        # ลดดีเลย์ลงเหลือ 1 ms ให้ภาพวิ่งเร็วขึ้น
+        key = cv2.waitKey(1)
         if key == ord("q") or key == 27:
             break
 
